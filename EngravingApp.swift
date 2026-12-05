@@ -14,6 +14,19 @@ struct EngravingApp: App {
     }
 }
 
+private enum EngravingMode: String, CaseIterable, Identifiable {
+    case twirl
+    case pattern
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .twirl: "Twirl Engraving"
+        case .pattern: "Pattern Engraving"
+        }
+    }
+}
+
 private struct EffectSettings: Equatable {
     var contrast = 100.0
     var brightness = 0.0
@@ -21,7 +34,13 @@ private struct EffectSettings: Equatable {
     var highlightAdjustment = 0.0
     var textureSize = 10.0
     var textureAngle = 45.0
+    var mode = EngravingMode.pattern
     var twirlAngle = 100.0
+    var textureZoom = 0.0
+    var wavelength = 159.5
+    var amplitude = 34.0
+    var scaleHorizontal = 100.0
+    var scaleVertical = 100.0
 }
 
 @MainActor
@@ -149,9 +168,37 @@ private struct BanknotesView: View {
                         settingSlider("Highlight adjustment", value: $model.settings.highlightAdjustment, range: -200...200, display: "%+.0f%%", detail: "−200% to +200% · default 0%")
                     }
                     optionGroup {
-                        settingSlider("Texture size", value: $model.settings.textureSize, range: 1...50, display: "%.0f", detail: "1–50 · default 10")
-                        settingSlider("Texture angle", value: $model.settings.textureAngle, range: 0...90, display: "%.0f°", detail: "0° to 90° · default 45°")
-                        settingSlider("Twirl angle", value: $model.settings.twirlAngle, range: -200...200, display: "%+.0f°", detail: "−200° to +200° · default +100°")
+                        HStack(spacing: 5) {
+                            ForEach(EngravingMode.allCases) { mode in
+                                Button {
+                                    model.settings.mode = mode
+                                } label: {
+                                    Text(mode.title)
+                                        .font(.system(size: 10, weight: .medium))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 7)
+                                        .background(model.settings.mode == mode ? Color.teal.opacity(0.8) : Color.white.opacity(0.045))
+                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.bottom, 14)
+                        switch model.settings.mode {
+                        case .twirl:
+                            settingSlider("Texture size", value: $model.settings.textureSize, range: 1...50, display: "%.0f", detail: "1–50 · default 10")
+                            settingSlider("Texture angle", value: $model.settings.textureAngle, range: 0...90, display: "%.0f°", detail: "0° to 90° · default 45°")
+                            settingSlider("Twirl angle", value: $model.settings.twirlAngle, range: -200...200, display: "%+.0f°", detail: "−200° to +200° · default +100°")
+                        case .pattern:
+                            settingSlider("Texture size", value: $model.settings.textureSize, range: 1...50, display: "%.0f", detail: "Line width and gap · default 10 px")
+                            settingSlider("Texture zoom", value: $model.settings.textureZoom, range: -100...100, display: "%+.0f%%", detail: "−100% to +100% · default 0%")
+                            settingSlider("Wavelength", value: $model.settings.wavelength, range: 1...500, display: "%.1f px", detail: "1–500 px · default 159.5 px")
+                            settingSlider("Amplitude", value: $model.settings.amplitude, range: 0...200, display: "%.0f px", detail: "0–200 px · default 34 px")
+                            settingSlider("Scale horizontal", value: $model.settings.scaleHorizontal, range: 0...100, display: "%.0f%%", detail: "0–100% · default 100%")
+                            settingSlider("Scale vertical", value: $model.settings.scaleVertical, range: 0...100, display: "%.0f%%", detail: "0–100% · default 100%")
+                        }
                     }
                     Text("Previews update automatically when you adjust a setting.")
                         .font(.system(size: 11)).foregroundStyle(.white.opacity(0.48)).fixedSize(horizontal: false, vertical: true)
@@ -310,6 +357,10 @@ private enum BanknoteRenderer {
             alpha[i] = pixels[p + 3]
         }
 
+        if settings.mode == .pattern {
+            return renderPattern(width: width, height: height, ratio: ratio, gray: gray, alpha: alpha, settings: settings, colorSpace: colorSpace)
+        }
+
         let cell = max(1.0, settings.textureSize * ratio)
         let dotRadius = cell * sqrt(0.5 / Double.pi)
         let centerX = Double(width) * 0.5
@@ -354,8 +405,8 @@ private enum BanknoteRenderer {
                 let thorns = sin(angleToEdge * 9.0 + seed) * 0.65 + sin(angleToEdge * 17.0 - seed * 0.37) * 0.35
                 let tornRadius = dotRadius * (1.0 + 0.22 * thorns)
                 let distance = hypot(localU, localV)
-                let dotCoverage = max(0.0, min(1.0, tornRadius - distance + 0.5))
-                let value = UInt8(((1.0 - dotCoverage) * 255.0).rounded())
+                let coverage = max(0.0, min(1.0, tornRadius - distance + 0.5))
+                let value = UInt8(((1.0 - coverage) * 255.0).rounded())
                 let offset = (py * patternWidth + px) * 4
                 pattern[offset] = value
                 pattern[offset + 1] = value
@@ -398,6 +449,72 @@ private enum BanknoteRenderer {
         }
 
         guard let resultContext = CGContext(data: &output, width: width, height: height, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        return resultContext.makeImage()
+    }
+
+    private static func renderPattern(width: Int, height: Int, ratio: Double, gray: [UInt8], alpha: [UInt8], settings: EffectSettings, colorSpace: CGColorSpace) -> CGImage? {
+        let lineSize = max(1.0, settings.textureSize * ratio)
+        let zoom = pow(2.0, settings.textureZoom / 100.0)
+        let centerX = Double(width) * 0.5
+        let centerY = Double(height) * 0.5
+        let amplitude = settings.amplitude * ratio
+        let maximumDisplacement = amplitude * settings.scaleVertical / 100.0
+        let wavePadding = Int(ceil(maximumDisplacement * zoom + lineSize * zoom + 2.0))
+        let patternWidth = width + wavePadding * 2
+        let patternHeight = height + wavePadding * 2
+        let patternBytesPerRow = patternWidth * 4
+        let patternPixelCount = patternWidth * patternHeight
+        let wavelength = max(1.0, settings.wavelength * ratio)
+        let horizontalScale = settings.scaleHorizontal / 100.0
+        let verticalScale = settings.scaleVertical / 100.0
+        let xCoordinates = (0..<patternWidth).map { (Double($0 - wavePadding) + 0.5 - centerX) / zoom + centerX }
+        let yCoordinates = (0..<patternHeight).map { (Double($0 - wavePadding) + 0.5 - centerY) / zoom + centerY }
+        var pattern = [UInt8](repeating: 255, count: patternPixelCount * 4)
+
+        // The procedural layer is extended beyond the photo before applying
+        // the sine displacement, matching the expanded-canvas Wave workflow.
+        for py in 0..<patternHeight {
+            let y = yCoordinates[py]
+            for px in 0..<patternWidth {
+                let x = xCoordinates[px]
+                let wavePhase = 2.0 * Double.pi * (x - centerX) * horizontalScale / wavelength
+                let warpedY = y + amplitude * verticalScale * sin(wavePhase)
+
+                // Texture size sets both the black line width and the white
+                // gap, so each repeating period is twice the selected value.
+                let period = lineSize * 2.0
+                var phase = warpedY.truncatingRemainder(dividingBy: period)
+                if phase < 0 { phase += period }
+                let distanceToLineCenter = min(phase, period - phase)
+                let coverage = max(0.0, min(1.0, lineSize * 0.5 + 0.5 - distanceToLineCenter))
+                let value = UInt8(((1.0 - coverage) * 255.0).rounded())
+                let offset = (py * patternWidth + px) * 4
+                pattern[offset] = value
+                pattern[offset + 1] = value
+                pattern[offset + 2] = value
+            }
+        }
+
+        guard let patternContext = CGContext(data: &pattern, width: patternWidth, height: patternHeight, bitsPerComponent: 8, bytesPerRow: patternBytesPerRow, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let patternImage = patternContext.makeImage() else { return nil }
+        guard let patternReadback = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        patternReadback.interpolationQuality = .none
+        patternReadback.draw(patternImage, in: CGRect(x: -wavePadding, y: -wavePadding, width: patternWidth, height: patternHeight))
+        guard let patternData = patternReadback.data else { return nil }
+        let patternPixels = patternData.bindMemory(to: UInt8.self, capacity: width * height * 4)
+        var output = [UInt8](repeating: 0, count: width * height * 4)
+
+        for i in 0..<(width * height) {
+            let offset = i * 4
+            let hardMix: UInt8 = Int(gray[i]) + Int(patternPixels[offset]) >= 255 ? 255 : 0
+            let result = UInt8(Int(hardMix) * Int(alpha[i]) / 255)
+            output[offset] = result
+            output[offset + 1] = result
+            output[offset + 2] = result
+            output[offset + 3] = alpha[i]
+        }
+
+        guard let resultContext = CGContext(data: &output, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         return resultContext.makeImage()
     }
 }

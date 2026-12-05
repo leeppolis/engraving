@@ -1,6 +1,6 @@
 # Engraving
 
-**Engraving** is a small macOS app for turning photographs and other images into a monochrome, banknote-inspired engraving. It creates a black-and-white result with a rotated dot texture, irregular dot edges, and a full-frame twirl. The interface and controls are in English.
+**Engraving** is a small macOS app for turning photographs and other images into a monochrome, banknote-inspired engraving. It offers two methods: a halftone dot screen with Twirl distortion, and a sine-wave line pattern. The interface and controls are in English.
 
 ## Use the app
 
@@ -20,19 +20,22 @@ The preview is scaled down to keep adjustments responsive. Export renders the im
 | **Brightness** | −100 to +100 | 0 | Adds or subtracts brightness before compositing. Each displayed step maps to 5.1 internal brightness levels; extreme settings can clip highlights or shadows. |
 | **Shadow adjustment** | −200% to +200% | 0% | Positive values lift darker tones; negative values deepen them. A soft mask from the original grayscale image limits the change to shadows. |
 | **Highlight adjustment** | −200% to +200% | 0% | Positive values pull lighter tones down to recover detail; negative values brighten them. A soft mask from the original grayscale image limits the change to highlights. |
-| **Texture size** | 1–50 | 10 | Sets the dot-screen spacing in pixels. Smaller values make a finer, denser texture; larger values make coarser dots. |
-| **Texture angle** | 0°–90° | 45° | Rotates the halftone dot grid before the twirl is applied. |
-| **Twirl angle** | −200° to +200° | +100° | Applies macOS's radial Twirl distortion to the halftone layer around the image center. Positive and negative values turn in opposite directions; 0° disables the twist. |
+| **Texture size** | 1–50 | 10 | In Twirl Engraving, sets dot spacing. In Pattern Engraving, sets both line width and the gap between lines. |
+| **Texture angle** | 0°–90° | 45° | In Twirl Engraving, rotates the dot grid. |
+| **Twirl angle** | −200° to +200° | +100° | In Twirl Engraving, applies macOS's radial Twirl distortion around the image center. |
+| **Texture zoom** | −100% to +100% | 0% | In Pattern Engraving, scales the line pattern from half size to double size. |
+| **Wavelength** | 1–500 px | 159.5 px | Sets the fixed sine-wave wavelength in Pattern Engraving. |
+| **Amplitude** | 0–200 px | 34 px | Sets the fixed sine-wave displacement in Pattern Engraving. |
+| **Scale horizontal / vertical** | 0–100% | 100% / 100% | Horizontal scale controls the sine wave's progression along the lines; vertical scale controls how far they bend. |
 
 The displayed Contrast and Brightness values are mapped to stronger internal adjustments so that useful changes are available across the slider ranges.
 
 ## How the effect is made
 
 1. The source is converted to grayscale. Contrast and brightness are applied, followed by separate shadow and highlight adjustments. The latter use tonal masks from the original grayscale image so the selected areas remain identifiable even after strong global changes.
-2. A neutral dot screen is created at the selected angle and texture size. Its dot edges receive a fixed irregular treatment inspired by the **Torn Edges** step in the reference workflow, with a one-pixel antialias transition for more responsive tonal blending.
-3. The halftone is rendered on an expanded canvas with a margin sized for the selected Twirl angle, then warped with macOS Core Image's Twirl distortion. The warped layer is cropped to the original image bounds so the pattern still covers the full output.
-4. The adjusted grayscale image and screen are combined with a Hard Mix operation.
-5. A final two-level posterize step ensures the output contains only black and white (plus alpha for transparent source pixels).
+2. **Twirl Engraving** creates the irregular dot screen, renders it on an expanded canvas, then applies macOS Core Image's Twirl distortion before cropping to the photo bounds.
+3. **Pattern Engraving** is selected by default. It creates horizontal parallel lines whose width and gap match Texture size. A single fixed wavelength and amplitude drive one continuous sine wave; horizontal and vertical scale control its progression and bend strength. The effect layer extends beyond the photo bounds, then Texture zoom scales it from 0.5× to 2×.
+4. The selected texture is combined with the adjusted grayscale image using Hard Mix. A final two-level posterize step ensures the output contains only black and white (plus alpha for transparent source pixels).
 
 The irregular edge treatment is a procedural approximation; it does not call Photoshop's proprietary **Torn Edges** filter. Processing happens locally on the Mac.
 
