@@ -19,6 +19,7 @@ private struct EffectSettings: Equatable {
     var shadowAdjustment = 0.0
     var highlightAdjustment = 0.0
     var textureSize = 10.0
+    var textureAngle = 45.0
     var twirlAngle = 100.0
 }
 
@@ -137,18 +138,38 @@ private struct BanknotesView: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("ENGRAVING").font(.system(size: 12, weight: .bold, design: .rounded)).tracking(2.4).foregroundStyle(.white.opacity(0.62))
                 .padding(.bottom, 8)
-            Text("Engraving").font(.system(size: 23, weight: .semibold)).padding(.bottom, 34)
-            settingSlider("Contrast", value: $model.settings.contrast, range: 0...200, display: "%.0f", detail: "0–200 · default 100")
-            settingSlider("Brightness", value: $model.settings.brightness, range: -100...100, display: "%+.0f", detail: "−100 to +100 · default 0")
-            settingSlider("Shadow adjustment", value: $model.settings.shadowAdjustment, range: -200...200, display: "%+.0f%%", detail: "−200% to +200% · default 0%")
-            settingSlider("Highlight adjustment", value: $model.settings.highlightAdjustment, range: -200...200, display: "%+.0f%%", detail: "−200% to +200% · default 0%")
-            settingSlider("Texture size", value: $model.settings.textureSize, range: 1...50, display: "%.0f", detail: "1–50 · default 10")
-            settingSlider("Twirl angle", value: $model.settings.twirlAngle, range: -200...200, display: "%+.0f°", detail: "−200° to +200° · default +100°")
-            Spacer()
-            Text("Previews update automatically when you adjust a setting.")
-                .font(.system(size: 11)).foregroundStyle(.white.opacity(0.48)).fixedSize(horizontal: false, vertical: true)
+            Text("Engraving").font(.system(size: 23, weight: .semibold)).padding(.bottom, 22)
+            ScrollView {
+                VStack(spacing: 14) {
+                    optionGroup {
+                        settingSlider("Contrast", value: $model.settings.contrast, range: 0...200, display: "%.0f", detail: "0–200 · default 100")
+                        settingSlider("Brightness", value: $model.settings.brightness, range: -100...100, display: "%+.0f", detail: "−100 to +100 · default 0")
+                        settingSlider("Shadow adjustment", value: $model.settings.shadowAdjustment, range: -200...200, display: "%+.0f%%", detail: "−200% to +200% · default 0%")
+                        settingSlider("Highlight adjustment", value: $model.settings.highlightAdjustment, range: -200...200, display: "%+.0f%%", detail: "−200% to +200% · default 0%")
+                    }
+                    optionGroup {
+                        settingSlider("Texture size", value: $model.settings.textureSize, range: 1...50, display: "%.0f", detail: "1–50 · default 10")
+                        settingSlider("Texture angle", value: $model.settings.textureAngle, range: 0...90, display: "%.0f°", detail: "0° to 90° · default 45°")
+                        settingSlider("Twirl angle", value: $model.settings.twirlAngle, range: -200...200, display: "%+.0f°", detail: "−200° to +200° · default +100°")
+                    }
+                    Text("Previews update automatically when you adjust a setting.")
+                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.48)).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 2)
+            }
+            .scrollIndicators(.hidden)
         }
-        .padding(24)
+        .padding(20)
+    }
+
+    private func optionGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0, content: content)
+            .padding(14)
+            .background {
+                RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.035))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.075), lineWidth: 1))
+            }
     }
 
     private func settingSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, display: String, detail: String) -> some View {
@@ -161,7 +182,7 @@ private struct BanknotesView: View {
             Slider(value: value, in: range).tint(.teal)
             Text(detail).font(.system(size: 10)).foregroundStyle(.white.opacity(0.42))
         }
-        .padding(.bottom, 24)
+        .padding(.bottom, 14)
     }
 
     private var previewArea: some View {
@@ -292,7 +313,9 @@ private enum BanknoteRenderer {
         let centerY = Double(height) * 0.5
         let twirlRadius = hypot(Double(width), Double(height)) * 0.5
         let twirlAngle = settings.twirlAngle * Double.pi / 180.0
-        let invSqrt2 = 1.0 / sqrt(2.0)
+        let textureAngle = settings.textureAngle * Double.pi / 180.0
+        let textureCos = cos(textureAngle)
+        let textureSin = sin(textureAngle)
         var output = [UInt8](repeating: 0, count: pixelCount * 4)
 
         for py in 0..<height {
@@ -309,8 +332,8 @@ private enum BanknoteRenderer {
                 let warpedX = centerX + dx * cosTheta + dy * sinTheta
                 let warpedY = centerY - dx * sinTheta + dy * cosTheta
 
-                let u = (warpedX + warpedY) * invSqrt2
-                let v = (-warpedX + warpedY) * invSqrt2
+                let u = warpedX * textureCos + warpedY * textureSin
+                let v = -warpedX * textureSin + warpedY * textureCos
                 let cellX = floor(u / cell)
                 let cellY = floor(v / cell)
                 let localU = u - (cellX + 0.5) * cell

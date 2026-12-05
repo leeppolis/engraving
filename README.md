@@ -20,6 +20,7 @@ The preview is scaled down to keep adjustments responsive. Export renders the im
 | **Shadow adjustment** | −200% to +200% | 0% | Positive values lift darker tones; negative values deepen them. A soft mask from the original grayscale image limits the change to shadows. |
 | **Highlight adjustment** | −200% to +200% | 0% | Positive values pull lighter tones down to recover detail; negative values brighten them. A soft mask from the original grayscale image limits the change to highlights. |
 | **Texture size** | 1–50 | 10 | Sets the dot-screen spacing in pixels. Smaller values make a finer, denser texture; larger values make coarser dots. |
+| **Texture angle** | 0°–90° | 45° | Rotates the halftone dot grid before the twirl is applied. |
 | **Twirl angle** | −200° to +200° | +100° | Twists the screen pattern across the full image. Positive and negative values turn in opposite directions; 0° disables the twist. |
 
 The displayed Contrast and Brightness values are mapped to stronger internal adjustments so that useful changes are available across the slider ranges.
@@ -27,12 +28,16 @@ The displayed Contrast and Brightness values are mapped to stronger internal adj
 ## How the effect is made
 
 1. The source is converted to grayscale. Contrast and brightness are applied, followed by separate shadow and highlight adjustments. The latter use tonal masks from the original grayscale image so the selected areas remain identifiable even after strong global changes.
-2. A neutral dot screen is created at a 45° angle using the selected texture size. Its dot edges receive a fixed irregular treatment inspired by the **Torn Edges** step in the reference workflow, with a one-pixel antialias transition for more responsive tonal blending.
+2. A neutral dot screen is created at the selected angle and texture size. Its dot edges receive a fixed irregular treatment inspired by the **Torn Edges** step in the reference workflow, with a one-pixel antialias transition for more responsive tonal blending.
 3. The screen is twirled by the selected angle. The distortion radius is based on the image diagonal so the effect spans the whole frame.
 4. The adjusted grayscale image and screen are combined with a Hard Mix operation.
 5. A final two-level posterize step ensures the output contains only black and white (plus alpha for transparent source pixels).
 
 The irregular edge treatment is a procedural approximation; it does not call Photoshop's proprietary **Torn Edges** filter. Processing happens locally on the Mac.
+
+## Prebuilt app and security
+
+The compiled `Engraving.app` bundle is included in this repository and can be run on a compatible Mac. It is ad-hoc signed, but it does not have an Apple Developer ID signature or Apple notarization, so macOS may display a Gatekeeper warning when it is opened. The source code is included here for anyone who wants to inspect how the app works before running it.
 
 ## Build from source
 
