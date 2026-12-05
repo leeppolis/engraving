@@ -16,6 +16,8 @@ struct BanknotesApp: App {
 private struct EffectSettings: Equatable {
     var contrast = 100.0
     var brightness = 0.0
+    var shadowAdjustment = 0.0
+    var highlightAdjustment = 0.0
     var textureSize = 10.0
     var twirlAngle = 100.0
 }
@@ -23,6 +25,7 @@ private struct EffectSettings: Equatable {
 @MainActor
 private final class BanknotesModel: ObservableObject {
     @Published var source: CGImage?
+    @Published var sourceName = "image"
     @Published var preview: NSImage?
     @Published var settings = EffectSettings()
     @Published var isRendering = false
@@ -37,6 +40,7 @@ private final class BanknotesModel: ObservableObject {
             return
         }
         source = cgImage
+        sourceName = url.deletingPathExtension().lastPathComponent
         preview = nil
         schedulePreview()
     }
@@ -68,6 +72,7 @@ private final class BanknotesModel: ObservableObject {
     func save() {
         guard let source else { return }
         let settings = settings
+        let suggestedName = "\(sourceName)_engraved.png"
         isRendering = true
         Task.detached(priority: .userInitiated) { [weak self] in
             let output = BanknoteRenderer.render(source, settings: settings, previewLimit: nil)
@@ -80,7 +85,7 @@ private final class BanknotesModel: ObservableObject {
                 }
                 let panel = NSSavePanel()
                 panel.allowedContentTypes = [.png]
-                panel.nameFieldStringValue = "banknotes.png"
+                panel.nameFieldStringValue = suggestedName
                 panel.begin { response in
                     guard response == .OK, let url = panel.url,
                           let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
@@ -130,11 +135,13 @@ private struct BanknotesView: View {
 
     private var optionsPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("BANKNOTES").font(.system(size: 12, weight: .bold, design: .rounded)).tracking(2.4).foregroundStyle(.white.opacity(0.62))
+            Text("ENGRAVING").font(.system(size: 12, weight: .bold, design: .rounded)).tracking(2.4).foregroundStyle(.white.opacity(0.62))
                 .padding(.bottom, 8)
             Text("Engraving").font(.system(size: 23, weight: .semibold)).padding(.bottom, 34)
             settingSlider("Contrast", value: $model.settings.contrast, range: 0...200, display: "%.0f", detail: "0–200 · default 100")
             settingSlider("Brightness", value: $model.settings.brightness, range: -100...100, display: "%+.0f", detail: "−100 to +100 · default 0")
+            settingSlider("Shadow adjustment", value: $model.settings.shadowAdjustment, range: -200...200, display: "%+.0f%%", detail: "−200% to +200% · default 0%")
+            settingSlider("Highlight adjustment", value: $model.settings.highlightAdjustment, range: -200...200, display: "%+.0f%%", detail: "−200% to +200% · default 0%")
             settingSlider("Texture size", value: $model.settings.textureSize, range: 1...50, display: "%.0f", detail: "1–50 · default 10")
             settingSlider("Twirl angle", value: $model.settings.twirlAngle, range: -200...200, display: "%+.0f°", detail: "−200° to +200° · default +100°")
             Spacer()
@@ -247,20 +254,34 @@ private enum BanknoteRenderer {
         let pixelCount = width * height
         var gray = [UInt8](repeating: 0, count: pixelCount)
         var alpha = [UInt8](repeating: 0, count: pixelCount)
-        // Keep the displayed scale while making it more responsive. Contrast
-        // remains neutral at 50; each point above 50 now adds 0.04 internally.
+        // Contrast remains neutral at 50. The 0–100 response is unchanged;
+        // above 100 it now rises nonlinearly to a much stronger 17x at 200.
         let contrast: Double
-        if settings.contrast >= 50 {
+        if settings.contrast > 100 {
+            let extra = settings.contrast - 100.0
+            contrast = 3.0 + extra * 0.11 + extra * extra * 0.0003
+        } else if settings.contrast >= 50 {
             contrast = 1.0 + (settings.contrast - 50.0) * 0.04
         } else {
             contrast = max(0.1, 1.0 - (50.0 - settings.contrast) * 0.018)
         }
         // Double the previous brightness gain without changing the displayed value.
         let brightness = settings.brightness * 5.1
+        // A 200% local correction must be able to recover tones that the global
+        // contrast stage has already pushed close to black or white.
+        let shadowAmount = settings.shadowAdjustment / 200.0 * 510.0
+        // Match the common Shadows/Highlights convention: positive highlight
+        // recovery pulls bright tones down to reveal detail.
+        let highlightAmount = -settings.highlightAdjustment / 200.0 * 510.0
         for i in 0..<pixelCount {
             let p = i * 4
             let luminance = 0.2126 * Double(pixels[p]) + 0.7152 * Double(pixels[p + 1]) + 0.0722 * Double(pixels[p + 2])
-            let adjusted = max(0, min(255, (luminance - 127.5) * contrast + 127.5 + brightness))
+            let globallyAdjusted = (luminance - 127.5) * contrast + 127.5 + brightness
+            let sourceTone = luminance / 255.0
+            let shadowMask = pow(max(0.0, min(1.0, (0.68 - sourceTone) / 0.68)), 2.0)
+            let highlightMask = pow(max(0.0, min(1.0, (sourceTone - 0.32) / 0.68)), 2.0)
+            let localAdjustment = shadowAmount * shadowMask + highlightAmount * highlightMask
+            let adjusted = max(0, min(255, globallyAdjusted + localAdjustment))
             gray[i] = UInt8(adjusted.rounded())
             alpha[i] = pixels[p + 3]
         }
@@ -299,8 +320,10 @@ private enum BanknoteRenderer {
                 let thorns = (sin(angleToEdge * 9.0 + seed) * 0.65 + sin(angleToEdge * 17.0 - seed * 0.37) * 0.35)
                 let tornRadius = dotRadius * (1.0 + 0.22 * thorns)
                 let distance = hypot(localU, localV)
-                let inDarkDot = distance < tornRadius
-                let b = inDarkDot ? 0 : 255
+                // One-pixel antialiasing on the dot edge gives Hard Mix a
+                // transitional band where the adjusted photo can affect ink.
+                let dotCoverage = max(0.0, min(1.0, tornRadius - distance + 0.5))
+                let b = Int(((1.0 - dotCoverage) * 255.0).rounded())
                 let a = Int(gray[py * width + px])
                 let hardMix: UInt8 = a + b >= 255 ? 255 : 0
                 // Top layer: Posterize to exactly two levels (black and white).
