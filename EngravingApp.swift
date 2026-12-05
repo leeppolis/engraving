@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 import ImageIO
 
 @main
-struct BanknotesApp: App {
+struct EngravingApp: App {
     var body: some Scene {
         WindowGroup {
             BanknotesView().frame(minWidth: 1050, minHeight: 680)

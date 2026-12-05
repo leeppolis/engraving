@@ -20,7 +20,7 @@ iconutil -c icns "$ICONSET" -o "$ROOT/.build/AppIcon.icns"
   -parse-as-library -O -sdk "$SDK" -target arm64-apple-macosx14.0 \
   -module-cache-path "$ROOT/.build/ModuleCache" \
   -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers -framework ImageIO \
-  "$ROOT/BanknotesApp.swift" -o "$APP/Contents/MacOS/Engraving"
+  "$ROOT/EngravingApp.swift" -o "$APP/Contents/MacOS/Engraving"
 cp "$ROOT/AppInfo.plist" "$APP/Contents/Info.plist"
 cp "$ROOT/.build/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
