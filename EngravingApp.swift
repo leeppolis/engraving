@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 import ImageIO
+import CoreImage
 
 @main
 struct EngravingApp: App {
@@ -261,6 +262,8 @@ private struct BanknotesView: View {
 }
 
 private enum BanknoteRenderer {
+    private static let ciContext = CIContext()
+
     static func render(_ input: CGImage, settings: EffectSettings, previewLimit: Int?) -> CGImage? {
         let ratio = previewLimit.map { min(1.0, Double($0) / Double(max(input.width, input.height))) } ?? 1.0
         let width = max(1, Int((Double(input.width) * ratio).rounded()))
@@ -311,53 +314,87 @@ private enum BanknoteRenderer {
         let dotRadius = cell * sqrt(0.5 / Double.pi)
         let centerX = Double(width) * 0.5
         let centerY = Double(height) * 0.5
-        let twirlRadius = hypot(Double(width), Double(height)) * 0.5
+        let twirlRadius = hypot(Double(width), Double(height))
         let twirlAngle = settings.twirlAngle * Double.pi / 180.0
+        // A Twirl can pull source pixels in from outside the original canvas.
+        // Extend the periodic screen far enough that the filter never samples
+        // empty pixels, then crop the warped layer back to the photo bounds.
+        let absoluteTwirl = min(abs(twirlAngle), 200.0 * Double.pi / 180.0)
+        var maximumShift = 0.0
+        for sample in 0...256 {
+            let radialFraction = Double(sample) / 256.0
+            let localAngle = absoluteTwirl * (1.0 - radialFraction)
+            maximumShift = max(maximumShift, 2.0 * radialFraction * sin(localAngle * 0.5))
+        }
+        let padding = Int(ceil(min(twirlRadius, twirlRadius * maximumShift * 1.25) + max(2.0, cell * 2.0)))
+        let patternWidth = width + padding * 2
+        let patternHeight = height + padding * 2
+        let patternBytesPerRow = patternWidth * 4
+        let patternPixelCount = patternWidth * patternHeight
         let textureAngle = settings.textureAngle * Double.pi / 180.0
         let textureCos = cos(textureAngle)
         let textureSin = sin(textureAngle)
-        var output = [UInt8](repeating: 0, count: pixelCount * 4)
+        var pattern = [UInt8](repeating: 255, count: patternPixelCount * 4)
 
-        for py in 0..<height {
-            let y = Double(py) + 0.5
-            for px in 0..<width {
-                let x = Double(px) + 0.5
-                let dx = x - centerX
-                let dy = y - centerY
-                let radial = hypot(dx, dy)
-                let falloff = max(0.0, 1.0 - radial / twirlRadius)
-                let theta = twirlAngle * falloff * falloff
-                let cosTheta = cos(theta)
-                let sinTheta = sin(theta)
-                let warpedX = centerX + dx * cosTheta + dy * sinTheta
-                let warpedY = centerY - dx * sinTheta + dy * cosTheta
-
-                let u = warpedX * textureCos + warpedY * textureSin
-                let v = -warpedX * textureSin + warpedY * textureCos
+        // Build the halftone as a real image first. Twirl is applied to this
+        // layer with Core Image so it follows the same radial pixel-warp model
+        // as a photo editor's Twirl filter, rather than a hand-written grid map.
+        for py in 0..<patternHeight {
+            let y = Double(py - padding) + 0.5
+            for px in 0..<patternWidth {
+                let x = Double(px - padding) + 0.5
+                let u = x * textureCos + y * textureSin
+                let v = -x * textureSin + y * textureCos
                 let cellX = floor(u / cell)
                 let cellY = floor(v / cell)
                 let localU = u - (cellX + 0.5) * cell
                 let localV = v - (cellY + 0.5) * cell
                 let angleToEdge = atan2(localV, localU)
                 let seed = cellX * 127.1 + cellY * 311.7
-                let thorns = (sin(angleToEdge * 9.0 + seed) * 0.65 + sin(angleToEdge * 17.0 - seed * 0.37) * 0.35)
+                let thorns = sin(angleToEdge * 9.0 + seed) * 0.65 + sin(angleToEdge * 17.0 - seed * 0.37) * 0.35
                 let tornRadius = dotRadius * (1.0 + 0.22 * thorns)
                 let distance = hypot(localU, localV)
-                // One-pixel antialiasing on the dot edge gives Hard Mix a
-                // transitional band where the adjusted photo can affect ink.
                 let dotCoverage = max(0.0, min(1.0, tornRadius - distance + 0.5))
-                let b = Int(((1.0 - dotCoverage) * 255.0).rounded())
-                let a = Int(gray[py * width + px])
-                let hardMix: UInt8 = a + b >= 255 ? 255 : 0
-                // Top layer: Posterize to exactly two levels (black and white).
-                let posterized: UInt8 = hardMix >= 128 ? 255 : 0
-                let out = (py * width + px) * 4
-                let premultiplied = UInt8(Int(posterized) * Int(alpha[py * width + px]) / 255)
-                output[out] = premultiplied
-                output[out + 1] = premultiplied
-                output[out + 2] = premultiplied
-                output[out + 3] = alpha[py * width + px]
+                let value = UInt8(((1.0 - dotCoverage) * 255.0).rounded())
+                let offset = (py * patternWidth + px) * 4
+                pattern[offset] = value
+                pattern[offset + 1] = value
+                pattern[offset + 2] = value
             }
+        }
+
+        guard let patternContext = CGContext(data: &pattern, width: patternWidth, height: patternHeight, bitsPerComponent: 8, bytesPerRow: patternBytesPerRow, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let patternImage = patternContext.makeImage() else { return nil }
+        guard let twirl = CIFilter(name: "CITwirlDistortion") else { return nil }
+        twirl.setValue(CIImage(cgImage: patternImage), forKey: kCIInputImageKey)
+        twirl.setValue(CIVector(x: centerX + Double(padding), y: centerY + Double(padding)), forKey: kCIInputCenterKey)
+        twirl.setValue(twirlRadius, forKey: kCIInputRadiusKey)
+        twirl.setValue(twirlAngle, forKey: kCIInputAngleKey)
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let cropBounds = CGRect(x: padding, y: padding, width: width, height: height)
+        guard let twirled = (twirl.value(forKey: kCIOutputImageKey) as? CIImage)?.cropped(to: cropBounds),
+              let twirledImage = Self.ciContext.createCGImage(twirled, from: cropBounds),
+              let patternReadback = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        patternReadback.interpolationQuality = .none
+        patternReadback.draw(twirledImage, in: bounds)
+        guard let warpedData = patternReadback.data else { return nil }
+        let warpedPattern = warpedData.bindMemory(to: UInt8.self, capacity: pixelCount * 4)
+
+        var output = [UInt8](repeating: 0, count: pixelCount * 4)
+
+        for i in 0..<pixelCount {
+            let offset = i * 4
+            // One-pixel antialiasing on the dot edge gives Hard Mix a
+            // transitional band where the adjusted photo can affect ink.
+            let b = Int(warpedPattern[offset])
+            let a = Int(gray[i])
+            let hardMix: UInt8 = a + b >= 255 ? 255 : 0
+            let posterized: UInt8 = hardMix >= 128 ? 255 : 0
+            let premultiplied = UInt8(Int(posterized) * Int(alpha[i]) / 255)
+            output[offset] = premultiplied
+            output[offset + 1] = premultiplied
+            output[offset + 2] = premultiplied
+            output[offset + 3] = alpha[i]
         }
 
         guard let resultContext = CGContext(data: &output, width: width, height: height, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }

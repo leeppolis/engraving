@@ -19,7 +19,7 @@ iconutil -c icns "$ICONSET" -o "$ROOT/.build/AppIcon.icns"
 "$TOOLCHAIN/swiftc" \
   -parse-as-library -O -sdk "$SDK" -target arm64-apple-macosx14.0 \
   -module-cache-path "$ROOT/.build/ModuleCache" \
-  -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers -framework ImageIO \
+  -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers -framework ImageIO -framework CoreImage \
   "$ROOT/EngravingApp.swift" -o "$APP/Contents/MacOS/Engraving"
 cp "$ROOT/AppInfo.plist" "$APP/Contents/Info.plist"
 cp "$ROOT/.build/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
