@@ -4,10 +4,11 @@
 
 ## Use the app
 
-1. Open `Engraving.app`.
-2. Load an image with **Choose image** or drag an image file into the workspace. Portraits, landscapes, and other images are supported.
-3. Adjust the settings in the left panel. The preview updates automatically after a short pause.
-4. Select **Save PNG** to export the current result.
+1. Download and open `dist/Engraving.dmg` from this repository.
+2. Drag `Engraving.app` onto the **Applications** shortcut in the mounted disk image, then open it from Applications.
+3. Load an image with **Choose image** or drag an image file into the workspace. Portraits, landscapes, and other images are supported.
+4. Adjust the settings in the left panel. The preview updates automatically after a short pause.
+5. Select **Save PNG** to export the current result.
 
 The preview is scaled down to keep adjustments responsive. Export renders the image at the original pixel dimensions. The result is monochrome and retains transparency where it exists in the source.
 
@@ -37,7 +38,7 @@ The irregular edge treatment is a procedural approximation; it does not call Pho
 
 ## Prebuilt app and security
 
-The compiled `Engraving.app` bundle is included in this repository and can be run on a compatible Mac. It is ad-hoc signed, but it does not have an Apple Developer ID signature or Apple notarization, so macOS may display a Gatekeeper warning when it is opened. The source code is included here for anyone who wants to inspect how the app works before running it.
+The compiled `Engraving.app` bundle is distributed in `dist/Engraving.dmg` and can be run on a compatible Mac. It is ad-hoc signed, but it does not have an Apple Developer ID signature or Apple notarization, so macOS may display a Gatekeeper warning when it is opened. The source code is included here for anyone who wants to inspect how the app works before running it.
 
 ## Build from source
 
