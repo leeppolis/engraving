@@ -1,0 +1,320 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+import ImageIO
+
+@main
+struct BanknotesApp: App {
+    var body: some Scene {
+        WindowGroup {
+            BanknotesView().frame(minWidth: 1050, minHeight: 680)
+        }
+        .windowStyle(.hiddenTitleBar)
+    }
+}
+
+private struct EffectSettings: Equatable {
+    var contrast = 100.0
+    var brightness = 0.0
+    var textureSize = 10.0
+    var twirlAngle = 100.0
+}
+
+@MainActor
+private final class BanknotesModel: ObservableObject {
+    @Published var source: CGImage?
+    @Published var preview: NSImage?
+    @Published var settings = EffectSettings()
+    @Published var isRendering = false
+    @Published var message: String?
+    private var renderTask: Task<Void, Never>?
+    private var generation = 0
+
+    func load(_ url: URL) {
+        guard let image = NSImage(contentsOf: url),
+              let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            message = "This image could not be opened."
+            return
+        }
+        source = cgImage
+        preview = nil
+        schedulePreview()
+    }
+
+    func schedulePreview() {
+        guard source != nil else { return }
+        generation += 1
+        let requestedGeneration = generation
+        renderTask?.cancel()
+        renderTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard let self, !Task.isCancelled, let source = self.source else { return }
+            let settings = self.settings
+            self.isRendering = true
+            let output = await Task.detached(priority: .userInitiated) {
+                BanknoteRenderer.render(source, settings: settings, previewLimit: 1350)
+            }.value
+            guard !Task.isCancelled, requestedGeneration == self.generation else { return }
+            self.isRendering = false
+            if let output {
+                self.preview = NSImage(cgImage: output, size: NSSize(width: output.width, height: output.height))
+                self.message = nil
+            } else {
+                self.message = "The preview could not be generated."
+            }
+        }
+    }
+
+    func save() {
+        guard let source else { return }
+        let settings = settings
+        isRendering = true
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let output = BanknoteRenderer.render(source, settings: settings, previewLimit: nil)
+            await MainActor.run {
+                guard let self else { return }
+                self.isRendering = false
+                guard let output else {
+                    self.message = "The image could not be exported."
+                    return
+                }
+                let panel = NSSavePanel()
+                panel.allowedContentTypes = [.png]
+                panel.nameFieldStringValue = "banknotes.png"
+                panel.begin { response in
+                    guard response == .OK, let url = panel.url,
+                          let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
+                    CGImageDestinationAddImage(destination, output, nil)
+                    if !CGImageDestinationFinalize(destination) {
+                        Task { @MainActor in self.message = "The image could not be saved." }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct BanknotesView: View {
+    @StateObject private var model = BanknotesModel()
+    @State private var isDropTargeted = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            optionsPanel
+                .frame(width: 290)
+                .background(Color(red: 0.13, green: 0.145, blue: 0.16))
+            Rectangle().fill(.white.opacity(0.08)).frame(width: 1)
+            previewArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(red: 0.075, green: 0.085, blue: 0.10))
+        }
+        .preferredColorScheme(.dark)
+        .onChange(of: model.settings) { _, _ in model.schedulePreview() }
+        .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
+            guard let provider = providers.first else { return false }
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url else { return }
+                Task { @MainActor in model.load(url) }
+            }
+            return true
+        }
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 16).stroke(Color.cyan, style: StrokeStyle(lineWidth: 2, dash: [8])).padding(10).allowsHitTesting(false)
+            }
+        }
+        .alert("Notice", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+            Button("OK", role: .cancel) { model.message = nil }
+        } message: { Text(model.message ?? "") }
+    }
+
+    private var optionsPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("BANKNOTES").font(.system(size: 12, weight: .bold, design: .rounded)).tracking(2.4).foregroundStyle(.white.opacity(0.62))
+                .padding(.bottom, 8)
+            Text("Engraving").font(.system(size: 23, weight: .semibold)).padding(.bottom, 34)
+            settingSlider("Contrast", value: $model.settings.contrast, range: 0...200, display: "%.0f", detail: "0–200 · default 100")
+            settingSlider("Brightness", value: $model.settings.brightness, range: -100...100, display: "%+.0f", detail: "−100 to +100 · default 0")
+            settingSlider("Texture size", value: $model.settings.textureSize, range: 1...50, display: "%.0f", detail: "1–50 · default 10")
+            settingSlider("Twirl angle", value: $model.settings.twirlAngle, range: -200...200, display: "%+.0f°", detail: "−200° to +200° · default +100°")
+            Spacer()
+            Text("Previews update automatically when you adjust a setting.")
+                .font(.system(size: 11)).foregroundStyle(.white.opacity(0.48)).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(24)
+    }
+
+    private func settingSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, display: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.88))
+                Spacer()
+                Text(String(format: display, value.wrappedValue)).font(.system(size: 12, design: .monospaced)).foregroundStyle(.teal)
+            }
+            Slider(value: value, in: range).tint(.teal)
+            Text(detail).font(.system(size: 10)).foregroundStyle(.white.opacity(0.42))
+        }
+        .padding(.bottom, 24)
+    }
+
+    private var previewArea: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("IMAGE WORKSPACE").font(.system(size: 11, weight: .bold)).tracking(2).foregroundStyle(.white.opacity(0.50))
+                Spacer()
+                Button { chooseImage() } label: { Label("Choose image", systemImage: "photo") }
+                    .buttonStyle(.bordered)
+            }
+            .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 16)
+
+            HStack(spacing: 14) {
+                imagePanel(title: "ORIGINAL", image: model.source.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }, emptyText: "Drop an image here or choose one")
+                imagePanel(title: "PREVIEW", image: model.preview, emptyText: "The engraved preview will appear here")
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 18)
+
+            HStack {
+                if model.isRendering {
+                    ProgressView().controlSize(.small).padding(.trailing, 6)
+                    Text("Updating preview…").font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
+                }
+                Spacer()
+                Button { model.save() } label: {
+                    Label("Save PNG", systemImage: "square.and.arrow.down")
+                        .font(.system(size: 13, weight: .semibold)).padding(.horizontal, 10).padding(.vertical, 4)
+                }
+                .buttonStyle(.borderedProminent).tint(Color(red: 0.04, green: 0.52, blue: 0.53))
+                .disabled(model.source == nil || model.isRendering)
+            }
+            .padding(.horizontal, 22).padding(.bottom, 20)
+        }
+    }
+
+    private func imagePanel(title: String, image: NSImage?, emptyText: String) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(title).font(.system(size: 10, weight: .bold)).tracking(1.7).foregroundStyle(.white.opacity(0.55))
+                Spacer()
+                if image != nil { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green.opacity(0.8)) }
+            }
+            .padding(12)
+            ZStack {
+                Color(red: 0.045, green: 0.055, blue: 0.065)
+                if let image {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).padding(10)
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: title == "ORIGINAL" ? "photo.badge.plus" : "circle.lefthalf.filled")
+                            .font(.system(size: 30, weight: .light)).foregroundStyle(.white.opacity(0.30))
+                        Text(emptyText).font(.system(size: 12)).foregroundStyle(.white.opacity(0.5)).multilineTextAlignment(.center)
+                        if title == "ORIGINAL" {
+                            Button("Choose image…") { chooseImage() }.buttonStyle(.borderedProminent).tint(.teal).padding(.top, 4)
+                        }
+                    }
+                    .padding(20)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+        }
+        .background(Color.white.opacity(0.035))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.075), lineWidth: 1))
+    }
+
+    private func chooseImage() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.begin { response in if response == .OK, let url = panel.url { model.load(url) } }
+    }
+}
+
+private enum BanknoteRenderer {
+    static func render(_ input: CGImage, settings: EffectSettings, previewLimit: Int?) -> CGImage? {
+        let ratio = previewLimit.map { min(1.0, Double($0) / Double(max(input.width, input.height))) } ?? 1.0
+        let width = max(1, Int((Double(input.width) * ratio).rounded()))
+        let height = max(1, Int((Double(input.height) * ratio).rounded()))
+        let bytesPerRow = width * 4
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(input, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let data = context.data else { return nil }
+        let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
+        let pixelCount = width * height
+        var gray = [UInt8](repeating: 0, count: pixelCount)
+        var alpha = [UInt8](repeating: 0, count: pixelCount)
+        // Keep the displayed scale while making it more responsive. Contrast
+        // remains neutral at 50; each point above 50 now adds 0.04 internally.
+        let contrast: Double
+        if settings.contrast >= 50 {
+            contrast = 1.0 + (settings.contrast - 50.0) * 0.04
+        } else {
+            contrast = max(0.1, 1.0 - (50.0 - settings.contrast) * 0.018)
+        }
+        // Double the previous brightness gain without changing the displayed value.
+        let brightness = settings.brightness * 5.1
+        for i in 0..<pixelCount {
+            let p = i * 4
+            let luminance = 0.2126 * Double(pixels[p]) + 0.7152 * Double(pixels[p + 1]) + 0.0722 * Double(pixels[p + 2])
+            let adjusted = max(0, min(255, (luminance - 127.5) * contrast + 127.5 + brightness))
+            gray[i] = UInt8(adjusted.rounded())
+            alpha[i] = pixels[p + 3]
+        }
+
+        let cell = max(1.0, settings.textureSize * ratio)
+        let dotRadius = cell * sqrt(0.5 / Double.pi)
+        let centerX = Double(width) * 0.5
+        let centerY = Double(height) * 0.5
+        let twirlRadius = hypot(Double(width), Double(height)) * 0.5
+        let twirlAngle = settings.twirlAngle * Double.pi / 180.0
+        let invSqrt2 = 1.0 / sqrt(2.0)
+        var output = [UInt8](repeating: 0, count: pixelCount * 4)
+
+        for py in 0..<height {
+            let y = Double(py) + 0.5
+            for px in 0..<width {
+                let x = Double(px) + 0.5
+                let dx = x - centerX
+                let dy = y - centerY
+                let radial = hypot(dx, dy)
+                let falloff = max(0.0, 1.0 - radial / twirlRadius)
+                let theta = twirlAngle * falloff * falloff
+                let cosTheta = cos(theta)
+                let sinTheta = sin(theta)
+                let warpedX = centerX + dx * cosTheta + dy * sinTheta
+                let warpedY = centerY - dx * sinTheta + dy * cosTheta
+
+                let u = (warpedX + warpedY) * invSqrt2
+                let v = (-warpedX + warpedY) * invSqrt2
+                let cellX = floor(u / cell)
+                let cellY = floor(v / cell)
+                let localU = u - (cellX + 0.5) * cell
+                let localV = v - (cellY + 0.5) * cell
+                let angleToEdge = atan2(localV, localU)
+                let seed = cellX * 127.1 + cellY * 311.7
+                let thorns = (sin(angleToEdge * 9.0 + seed) * 0.65 + sin(angleToEdge * 17.0 - seed * 0.37) * 0.35)
+                let tornRadius = dotRadius * (1.0 + 0.22 * thorns)
+                let distance = hypot(localU, localV)
+                let inDarkDot = distance < tornRadius
+                let b = inDarkDot ? 0 : 255
+                let a = Int(gray[py * width + px])
+                let hardMix: UInt8 = a + b >= 255 ? 255 : 0
+                // Top layer: Posterize to exactly two levels (black and white).
+                let posterized: UInt8 = hardMix >= 128 ? 255 : 0
+                let out = (py * width + px) * 4
+                let premultiplied = UInt8(Int(posterized) * Int(alpha[py * width + px]) / 255)
+                output[out] = premultiplied
+                output[out + 1] = premultiplied
+                output[out + 2] = premultiplied
+                output[out + 3] = alpha[py * width + px]
+            }
+        }
+
+        guard let resultContext = CGContext(data: &output, width: width, height: height, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        return resultContext.makeImage()
+    }
+}
